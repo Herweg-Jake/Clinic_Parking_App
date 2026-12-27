@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import Twilio from "twilio";
 import { prisma } from "@/lib/prisma";
 import { SessionStatus } from "@prisma/client";
-import { sendSMS } from "@/lib/sms";
 import { createExtensionToken, buildExtendUrl, buildCheckinUrl } from "@/lib/tokens";
 import { formatPhoneE164 } from "@/lib/schemas";
+import { formatClinicTime } from "@/lib/time";
 
 export const dynamic = "force-dynamic";
 
@@ -138,12 +138,7 @@ export async function POST(req: Request) {
           `Please check in again at ${buildCheckinUrl()}`
         );
       } else {
-        const expiresAtStr = session.expiresAt!.toLocaleTimeString("en-US", {
-          hour: "numeric",
-          minute: "2-digit",
-          hour12: true,
-          timeZone: "America/Los_Angeles",
-        });
+        const expiresAtStr = formatClinicTime(session.expiresAt!);
         return twimlResponse(
           `Spot ${session.spot.label} (${session.vehicle.licensePlate}): ` +
           `${timeRemaining} min remaining (until ${expiresAtStr}). ` +
@@ -188,7 +183,7 @@ export async function POST(req: Request) {
     return twimlResponse(
       "Unknown command. Reply HELP for options, or STATUS to check your parking."
     );
-  } catch (error: any) {
+  } catch (error) {
     console.error("Twilio webhook error:", error);
     return twimlResponse("Sorry, an error occurred. Please try again.");
   }

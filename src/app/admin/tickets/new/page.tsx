@@ -1,8 +1,9 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { normalizePlate } from "@/lib/plates";
+import { displaySpot } from "@/lib/spot";
 
 const FINE_PRESETS = [2500, 5000, 7500, 10000]; // cents
 
@@ -25,6 +26,13 @@ type PlateStatus = {
   shouldTow: boolean;
 };
 
+type EarlierTicket = {
+  id: string;
+  code: string;
+  spot: string;
+  issuedAt: string;
+};
+
 export default function NewTicketPage() {
   const router = useRouter();
   const [spot, setSpot] = useState("");
@@ -39,6 +47,14 @@ export default function NewTicketPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [plateStatus, setPlateStatus] = useState<PlateStatus | null>(null);
+  const [duplicate, setDuplicate] = useState<EarlierTicket | null>(null);
+
+  // `submitting` only disables the button after a re-render, so a fast
+  // double-tap needs this too.
+  const inFlight = useRef(false);
+  // The ID sent with the last attempt. Retrying the same details reuses it, so
+  // the server can tell a resend from a second ticket.
+  const lastAttempt = useRef<{ details: string; requestId?: string } | null>(null);
 
   useEffect(() => {
     async function loadOfficers() {
@@ -62,6 +78,7 @@ export default function NewTicketPage() {
     // Clear any prior result immediately so a stale warning is never shown for a
     // plate the user has since edited (or after a failed/pending lookup).
     setPlateStatus(null);
+    setDuplicate(null);
 
     if (trimmed.length < 2) {
       return;
@@ -92,10 +109,9 @@ export default function NewTicketPage() {
     };
   }, [plate]);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function issueTicket(allowDuplicate: boolean) {
+    if (inFlight.current) return;
     setError(null);
-    setSubmitting(true);
 
     const finalAmount = useCustom
       ? Math.round(parseFloat(customAmount) * 100)
@@ -103,41 +119,61 @@ export default function NewTicketPage() {
 
     if (!finalAmount || finalAmount < 100) {
       setError("Fine amount must be at least $1.00");
-      setSubmitting(false);
       return;
     }
 
+    const ticket = {
+      spot: spot.trim(),
+      plate: plate.trim(),
+      amountCents: finalAmount,
+      notes: notes.trim() || undefined,
+      officerId: officerId || undefined,
+      reason: reason || undefined,
+    };
+    const details = JSON.stringify(ticket);
+    if (lastAttempt.current?.details !== details) {
+      lastAttempt.current = { details, requestId: globalThis.crypto?.randomUUID?.() };
+    }
+
+    inFlight.current = true;
+    setSubmitting(true);
     try {
       const res = await fetch("/api/tickets/create", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          spot: spot.trim(),
-          plate: plate.trim(),
-          amountCents: finalAmount,
-          notes: notes.trim() || undefined,
-          officerId: officerId || undefined,
-          reason: reason || undefined,
+          ...ticket,
+          requestId: lastAttempt.current.requestId,
+          allowDuplicate,
         }),
       });
 
+      if (res.status === 401) {
+        router.push("/login");
+        return;
+      }
+      const data = await res.json();
+      if (res.status === 409 && data.duplicate) {
+        setDuplicate(data.duplicate);
+        return;
+      }
       if (!res.ok) {
-        if (res.status === 401) {
-          router.push("/login");
-          return;
-        }
-        const data = await res.json();
         setError(data.error || "Failed to create ticket");
         return;
       }
 
-      const data = await res.json();
       router.push(`/admin/tickets/${data.ticket.id}/print`);
     } catch {
-      setError("Network error");
+      setError("Network error. It's safe to try again; the ticket won't be issued twice.");
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
+  }
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    void issueTicket(false);
   }
 
   return (
@@ -345,14 +381,49 @@ export default function NewTicketPage() {
             </div>
           )}
 
-          {/* Submit */}
-          <button
-            type="submit"
-            disabled={submitting || !spot || !plate}
-            className="w-full rounded-lg bg-red-600 px-6 py-3 text-lg font-bold text-white transition-all hover:bg-red-700 disabled:bg-silver-400"
-          >
-            {submitting ? "Issuing..." : "Issue Ticket"}
-          </button>
+          {/* Submit, or confirm if this vehicle was already ticketed today */}
+          {duplicate ? (
+            <div
+              role="alert"
+              className="rounded-xl border-2 border-amber-500 bg-amber-50 p-4 dark:bg-amber-900/30"
+            >
+              <p className="font-bold text-amber-900 dark:text-amber-200">
+                Already ticketed today
+              </p>
+              <p className="mt-1 text-sm text-amber-900 dark:text-amber-200">
+                {normalizePlate(plate)} got {duplicate.code} at{" "}
+                {new Date(duplicate.issuedAt).toLocaleTimeString("en-US", {
+                  hour: "numeric",
+                  minute: "2-digit",
+                })}{" "}
+                in spot {displaySpot(duplicate.spot)}. A second ticket will flag it for towing.
+              </p>
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                <Link
+                  href={`/admin/tickets/${duplicate.id}/print`}
+                  className="flex-1 rounded-lg bg-blue-600 px-4 py-2 text-center font-bold text-white hover:bg-blue-700"
+                >
+                  Reprint {duplicate.code}
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => issueTicket(true)}
+                  disabled={submitting}
+                  className="flex-1 rounded-lg border-2 border-red-600 bg-white px-4 py-2 font-bold text-red-700 hover:bg-red-50 disabled:opacity-50 dark:bg-gray-800 dark:text-red-400"
+                >
+                  {submitting ? "Issuing..." : "Issue another anyway"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="submit"
+              disabled={submitting || !spot || !plate}
+              className="w-full rounded-lg bg-red-600 px-6 py-3 text-lg font-bold text-white transition-all hover:bg-red-700 disabled:bg-silver-400"
+            >
+              {submitting ? "Issuing..." : "Issue Ticket"}
+            </button>
+          )}
         </form>
       </main>
     </div>

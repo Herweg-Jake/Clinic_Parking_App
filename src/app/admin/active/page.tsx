@@ -1,7 +1,8 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 
 type Payment = {
   id: string;
@@ -32,6 +33,7 @@ type RevenueData = {
   parking: RevenueBucket;
   tickets: RevenueBucket;
   combined: RevenueBucket;
+  monthName: string;
 };
 
 export default function AdminActivePage() {
@@ -54,7 +56,13 @@ export default function AdminActivePage() {
     skipped: number;
     errors: { checkoutId: string; error: string }[];
     createdSessions: { checkoutId: string; sessionId: string; plate: string; spotLabel: string }[];
+    extended: number;
+    ticketsPaid: string[];
   } | null>(null);
+
+  const plateQuery = useDebouncedValue(filterQ.trim().toUpperCase());
+  const spotQuery = useDebouncedValue(filterSpot.trim().toUpperCase());
+  const latestRequest = useRef(0);
 
   const loadRevenue = useCallback(async () => {
     try {
@@ -69,17 +77,21 @@ export default function AdminActivePage() {
   }, []);
 
   const load = useCallback(async () => {
+    // Only the newest request may update the page, so a slow response for an
+    // earlier filter can't replace the current results.
+    const request = ++latestRequest.current;
     setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams();
       params.set("status", tab);
-      if (filterQ) params.set("q", filterQ.trim().toUpperCase());
-      if (filterSpot) params.set("spot", filterSpot.trim().toUpperCase());
+      if (plateQuery) params.set("q", plateQuery);
+      if (spotQuery) params.set("spot", spotQuery);
 
       const res = await fetch(`/api/admin/sessions?${params.toString()}`, {
         cache: "no-store",
       });
+      if (request !== latestRequest.current) return;
 
       // Handle non-2xx
       if (!res.ok) {
@@ -108,14 +120,17 @@ export default function AdminActivePage() {
         setRows([]);
         setError("Unexpected response from server.");
       }
-    } catch (e: any) {
+    } catch (e) {
+      if (request !== latestRequest.current) return;
       setRows([]);
-      setError(e?.message || "Network error");
+      setError((e instanceof Error && e.message) || "Network error");
     } finally {
-      setLoading(false);
-      setInitialLoading(false);
+      if (request === latestRequest.current) {
+        setLoading(false);
+        setInitialLoading(false);
+      }
     }
-  }, [tab, filterQ, filterSpot, router]);
+  }, [tab, plateQuery, spotQuery, router]);
 
   useEffect(() => {
     void load();
@@ -237,7 +252,7 @@ export default function AdminActivePage() {
               Manage parking sessions and view revenue
             </p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
             <Link
               href="/admin/tickets"
               className="rounded-lg border-2 border-silver-300 bg-white px-4 py-2 font-medium text-gray-700 transition-all hover:border-blue-500 dark:border-silver-600 dark:bg-gray-700 dark:text-gray-200"
@@ -301,18 +316,21 @@ export default function AdminActivePage() {
               title="Parking Revenue"
               subtitle="Visitor parking session payments"
               data={revenue.parking}
+              monthName={revenue.monthName}
               accent="blue"
             />
             <RevenueSection
               title="Ticket Revenue"
               subtitle="Paid parking violation tickets"
               data={revenue.tickets}
+              monthName={revenue.monthName}
               accent="red"
             />
             <RevenueSection
               title="Combined Revenue"
               subtitle="Parking + tickets"
               data={revenue.combined}
+              monthName={revenue.monthName}
               accent="indigo"
               highlight
             />
@@ -533,6 +551,21 @@ export default function AdminActivePage() {
                   </ul>
                 </div>
               )}
+              {(syncReport.ticketsPaid.length > 0 || syncReport.extended > 0) && (
+                <div className="mt-4 text-sm text-gray-700 dark:text-gray-300">
+                  {syncReport.ticketsPaid.length > 0 && (
+                    <p>
+                      <span className="font-semibold">Tickets marked paid:</span>{" "}
+                      <span className="font-mono text-xs">{syncReport.ticketsPaid.join(", ")}</span>
+                    </p>
+                  )}
+                  {syncReport.extended > 0 && (
+                    <p>
+                      <span className="font-semibold">Extensions applied:</span> {syncReport.extended}
+                    </p>
+                  )}
+                </div>
+              )}
               {syncReport.errors.length > 0 && (
                 <div className="mt-4">
                   <p className="text-sm font-semibold text-red-700 dark:text-red-400">
@@ -636,12 +669,14 @@ function RevenueSection({
   title,
   subtitle,
   data,
+  monthName,
   accent,
   highlight = false,
 }: {
   title: string;
   subtitle: string;
   data: RevenueBucket;
+  monthName: string;
   accent: Accent;
   highlight?: boolean;
 }) {
@@ -669,7 +704,7 @@ function RevenueSection({
           <p className={valueClass}>${data.today.toFixed(2)}</p>
         </div>
         <div className={`rounded-xl bg-white p-6 shadow-lg dark:bg-gray-800 border-l-4 ${styles.border}`}>
-          <p className="text-sm font-medium text-gray-600 dark:text-gray-400">This Month</p>
+          <p className="text-sm font-medium text-gray-600 dark:text-gray-400">This Month ({monthName})</p>
           <p className={valueClass}>${data.month.toFixed(2)}</p>
         </div>
         <div className={`rounded-xl bg-white p-6 shadow-lg dark:bg-gray-800 border-l-4 ${styles.border}`}>

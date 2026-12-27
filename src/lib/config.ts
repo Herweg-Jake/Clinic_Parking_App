@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import { clinicDayOfWeek } from "./time";
 
 export type ParkingConfig = {
   rateCents: number;
@@ -9,11 +10,11 @@ export type ParkingConfig = {
   currentRateCents: number; // The rate to use based on current day
 };
 
-// Weekend days: Friday (5), Saturday (6), Sunday (0)
+// Weekend days: Friday (5), Saturday (6), Sunday (0), in clinic time
 const WEEKEND_DAYS = [0, 5, 6];
 
 export function isWeekendDay(date: Date = new Date()): boolean {
-  return WEEKEND_DAYS.includes(date.getDay());
+  return WEEKEND_DAYS.includes(clinicDayOfWeek(date));
 }
 
 export async function getParkingConfig(): Promise<ParkingConfig> {

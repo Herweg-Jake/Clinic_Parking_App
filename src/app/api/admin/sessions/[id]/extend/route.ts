@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/auth";
+import { authErrorResponse, requireAdmin } from "@/lib/auth";
 import { SessionStatus } from "@prisma/client";
 
 /**
@@ -23,19 +23,27 @@ export async function POST(
     if (!activeStatuses.includes(session.status)) {
       return NextResponse.json({ error: "Only active sessions can be extended" }, { status: 400 });
     }
+    if (!session.expiresAt) {
+      return NextResponse.json({ error: "This session has no time limit" }, { status: 400 });
+    }
 
-    const base = session.expiresAt ?? new Date();
-    const newExpires = new Date(base.getTime() + 15 * 60 * 1000);
+    // If it ran out moments ago, count from now so the driver gets the full 15 minutes.
+    const base = Math.max(session.expiresAt.getTime(), Date.now());
+    const newExpires = new Date(base + 15 * 60 * 1000);
 
     await prisma.session.update({
       where: { id },
-      data: { expiresAt: newExpires },
+      data: {
+        expiresAt: newExpires,
+        notificationSentAt: null, // so they get a warning before the new time
+      },
     });
 
     return NextResponse.json({ ok: true, expiresAt: newExpires.toISOString() });
-  } catch (e: any) {
-    const msg = e?.message || "Unauthorized";
-    const code = msg === "forbidden" || msg === "unauthorized" ? 401 : 500;
-    return NextResponse.json({ error: msg }, { status: code });
+  } catch (err) {
+    const authError = authErrorResponse(err);
+    if (authError) return authError;
+    console.error("Extend session error:", err);
+    return NextResponse.json({ error: "Failed to extend session" }, { status: 500 });
   }
 }

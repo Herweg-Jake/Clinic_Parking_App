@@ -125,12 +125,26 @@ model Ticket {
   issuedBy    String    // admin user email who issued it (auth identity)
   citedBy     String?   // legacy: free-text staff name (kept for historical tickets)
   citedByBadge String?  // badge number snapshot (what's printed on the ticket)
+  // Restrict: an officer with tickets can't be deleted, only deactivated.
+  officer     Officer?  @relation(fields: [officerId], references: [id], onDelete: Restrict)
+  officerId   String?
   reason      String?   // "failure_to_pay" | "unauthorized_business_hours"
   issuedAt    DateTime  @default(now())
   paidAt      DateTime? // null until paid
 
+  // One ID per submission of the "Issue Ticket" form, so a double-tap or a
+  // resent request returns the first ticket instead of creating another.
+  requestId   String?   @unique
+
+  // Soft delete: a row with deletedAt set is hidden everywhere except the
+  // "Show deleted" view, and no longer counts toward tow flags.
+  deletedAt    DateTime?
+  deletedBy    String?   // admin email
+  deleteReason String?
+
   @@index([code])
   @@index([plate])
+  @@index([officerId])
 }
 
 model Officer {
@@ -139,6 +153,7 @@ model Officer {
   badgeNumber  String   @unique // e.g. "034" - this is what prints on tickets
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
+  tickets      Ticket[]
 
   @@index([badgeNumber])
 }

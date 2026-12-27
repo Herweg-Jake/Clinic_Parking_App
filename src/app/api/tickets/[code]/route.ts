@@ -15,6 +15,12 @@ export async function GET(
     if (!ticket) {
       return NextResponse.json({ error: "Ticket not found" }, { status: 404 });
     }
+    if (ticket.deletedAt && !ticket.paidAt) {
+      return NextResponse.json(
+        { error: "This ticket has been voided", voided: true },
+        { status: 410 }
+      );
+    }
 
     return NextResponse.json({
       ticket: {
@@ -30,7 +36,7 @@ export async function GET(
         isPaid: !!ticket.paidAt,
       },
     });
-  } catch (err: any) {
+  } catch (err) {
     console.error("Fetch ticket error:", err);
     return NextResponse.json(
       { error: "Failed to fetch ticket" },

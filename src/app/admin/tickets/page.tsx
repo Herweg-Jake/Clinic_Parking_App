@@ -1,8 +1,9 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { displaySpot } from "@/lib/spot";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 
 type Ticket = {
   id: string;
@@ -14,10 +15,21 @@ type Ticket = {
   issuedBy: string;
   citedBy: string | null;
   citedByBadge: string | null;
+  officer: { name: string } | null;
   reason: string | null;
   issuedAt: string;
   paidAt: string | null;
+  deletedAt: string | null;
+  deletedBy: string | null;
+  deleteReason: string | null;
   flagged?: boolean;
+};
+
+type Officer = {
+  id: string;
+  name: string;
+  badgeNumber: string;
+  isActive: boolean;
 };
 
 type Stats = {
@@ -34,45 +46,120 @@ export default function TicketsDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [filterPlate, setFilterPlate] = useState("");
   const [filterStatus, setFilterStatus] = useState<"all" | "paid" | "unpaid">("all");
+  const [filterOfficer, setFilterOfficer] = useState("");
+  const [showDeleted, setShowDeleted] = useState(false);
+  const [officers, setOfficers] = useState<Officer[]>([]);
   const [error, setError] = useState<string | null>(null);
 
+  const [confirmDelete, setConfirmDelete] = useState<Ticket | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const plateQuery = useDebouncedValue(filterPlate.trim().toUpperCase());
+  const latestRequest = useRef(0);
+
   const load = useCallback(async () => {
+    // Only the newest request may update the page, so a slow response for an
+    // earlier filter can't replace the current results.
+    const request = ++latestRequest.current;
     setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams();
-      if (filterPlate) params.set("plate", filterPlate.trim().toUpperCase());
+      if (plateQuery) params.set("plate", plateQuery);
       if (filterStatus !== "all") params.set("status", filterStatus);
+      if (filterOfficer) params.set("officer", filterOfficer);
+      if (showDeleted) params.set("deleted", "true");
 
       const res = await fetch(`/api/tickets/list?${params.toString()}`, {
         cache: "no-store",
       });
 
+      if (res.status === 401) {
+        router.push("/login");
+        return;
+      }
+      const data = await res.json();
+      if (request !== latestRequest.current) return;
       if (!res.ok) {
-        if (res.status === 401) {
-          router.push("/login");
-          return;
-        }
-        const data = await res.json();
         setError(data.error || "Failed to load tickets");
         return;
       }
-
-      const data = await res.json();
       setTickets(data.tickets);
       setStats(data.stats);
     } catch {
-      setError("Network error");
+      if (request === latestRequest.current) setError("Network error");
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
-  }, [filterPlate, filterStatus, router]);
+  }, [plateQuery, filterStatus, filterOfficer, showDeleted, router]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  if (loading && tickets.length === 0) {
+  useEffect(() => {
+    async function loadOfficers() {
+      try {
+        const res = await fetch("/api/admin/officers", { cache: "no-store" });
+        if (res.ok) setOfficers((await res.json()).officers);
+      } catch {
+        // non-fatal; the officer filter just won't list anyone
+      }
+    }
+    void loadOfficers();
+  }, []);
+
+  function openDelete(t: Ticket) {
+    setDeleteReason("");
+    setDeleteError(null);
+    setConfirmDelete(t);
+  }
+
+  async function deleteTicket(t: Ticket) {
+    setDeleteError(null);
+    setBusyId(t.id);
+    try {
+      const res = await fetch(`/api/admin/tickets/${t.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: deleteReason.trim() || undefined }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setDeleteError(data.error || "Failed to delete ticket");
+        return;
+      }
+      setConfirmDelete(null);
+      await load();
+    } catch {
+      setDeleteError("Network error");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function restoreTicket(t: Ticket) {
+    setError(null);
+    setBusyId(t.id);
+    try {
+      const res = await fetch(`/api/admin/tickets/${t.id}/restore`, { method: "POST" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "Failed to restore ticket");
+        return;
+      }
+      await load();
+    } catch {
+      setError("Network error");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  // Full-page spinner on first load only; filtering keeps the page in place.
+  if (loading && !stats) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-blue-50 to-silver-100 dark:from-gray-900 dark:to-gray-800 flex items-center justify-center">
         <div className="text-center">
@@ -99,7 +186,7 @@ export default function TicketsDashboardPage() {
               Manage parking violation tickets
             </p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
             <Link
               href="/admin/tickets/new"
               className="rounded-lg bg-red-600 px-6 py-2 font-medium text-white transition-all hover:bg-red-700"
@@ -154,15 +241,31 @@ export default function TicketsDashboardPage() {
 
         {/* Filters */}
         <div className="mb-6 rounded-xl bg-white p-6 shadow-lg dark:bg-gray-800 border border-silver-200 dark:border-silver-700">
-          <div className="flex flex-col gap-3 sm:flex-row">
+          <div className="flex flex-col gap-3 md:flex-row">
             <input
               type="text"
               placeholder="Filter by plate (e.g., ABC)"
+              aria-label="Filter by plate"
               value={filterPlate}
               onChange={(e) => setFilterPlate(e.target.value)}
               className="flex-1 rounded-lg border border-silver-300 px-4 py-2 focus:border-blue-500 focus:ring-2 focus:ring-blue-500 dark:border-silver-600 dark:bg-gray-700 dark:text-white"
             />
             <select
+              aria-label="Filter by officer"
+              value={filterOfficer}
+              onChange={(e) => setFilterOfficer(e.target.value)}
+              className="rounded-lg border border-silver-300 px-4 py-2 focus:border-blue-500 focus:ring-2 focus:ring-blue-500 dark:border-silver-600 dark:bg-gray-700 dark:text-white"
+            >
+              <option value="">All Officers</option>
+              {officers.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name} (#{o.badgeNumber}){o.isActive ? "" : " — inactive"}
+                </option>
+              ))}
+              <option value="none">No officer / legacy</option>
+            </select>
+            <select
+              aria-label="Filter by payment status"
               value={filterStatus}
               onChange={(e) => setFilterStatus(e.target.value as "all" | "paid" | "unpaid")}
               className="rounded-lg border border-silver-300 px-4 py-2 focus:border-blue-500 focus:ring-2 focus:ring-blue-500 dark:border-silver-600 dark:bg-gray-700 dark:text-white"
@@ -179,6 +282,15 @@ export default function TicketsDashboardPage() {
               {loading ? "Loading..." : "Refresh"}
             </button>
           </div>
+          <label className="mt-4 flex w-fit items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
+            <input
+              type="checkbox"
+              checked={showDeleted}
+              onChange={(e) => setShowDeleted(e.target.checked)}
+              className="rounded border-silver-300 text-blue-600 focus:ring-blue-500"
+            />
+            Show deleted tickets
+          </label>
         </div>
 
         {/* Error */}
@@ -223,6 +335,9 @@ export default function TicketsDashboardPage() {
                     </td>
                     <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">{displaySpot(t.spot)}</td>
                     <td className="px-6 py-4 text-sm text-gray-600 dark:text-gray-400">
+                      {t.officer && (
+                        <div className="font-medium text-gray-900 dark:text-white">{t.officer.name}</div>
+                      )}
                       {t.citedByBadge
                         ? `Badge #${t.citedByBadge}`
                         : t.citedBy
@@ -243,14 +358,41 @@ export default function TicketsDashboardPage() {
                       }`}>
                         {t.paidAt ? "Paid" : "Unpaid"}
                       </span>
+                      {t.deletedAt && (
+                        <div className="mt-2 max-w-56 text-xs text-gray-500 dark:text-gray-400">
+                          <p>Deleted {new Date(t.deletedAt).toLocaleString()}</p>
+                          {t.deletedBy && <p className="break-words">by {t.deletedBy}</p>}
+                          {t.deleteReason && <p className="mt-1 break-words italic">{t.deleteReason}</p>}
+                        </div>
+                      )}
                     </td>
                     <td className="px-6 py-4">
-                      <Link
-                        href={`/admin/tickets/${t.id}/print`}
-                        className="rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-medium text-white transition-all hover:bg-blue-700 active:scale-95"
-                      >
-                        Print
-                      </Link>
+                      {t.deletedAt ? (
+                        <button
+                          onClick={() => restoreTicket(t)}
+                          disabled={busyId === t.id}
+                          className="rounded-lg bg-green-600 px-4 py-1.5 text-sm font-medium text-white transition-all hover:bg-green-700 active:scale-95 disabled:bg-silver-400"
+                        >
+                          {busyId === t.id ? "Restoring..." : "Restore"}
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <Link
+                            href={`/admin/tickets/${t.id}/print`}
+                            className="rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-medium text-white transition-all hover:bg-blue-700 active:scale-95"
+                          >
+                            Print
+                          </Link>
+                          {!t.paidAt && (
+                            <button
+                              onClick={() => openDelete(t)}
+                              className="rounded-lg bg-red-600 px-4 py-1.5 text-sm font-medium text-white transition-all hover:bg-red-700 active:scale-95"
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -260,8 +402,14 @@ export default function TicketsDashboardPage() {
                       <svg className="mx-auto mb-3 h-12 w-12 text-silver-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                       </svg>
-                      <p className="font-medium">No tickets found</p>
-                      <p className="mt-1 text-sm">Issue a ticket to get started</p>
+                      <p className="font-medium">{showDeleted ? "No deleted tickets found" : "No tickets found"}</p>
+                      <p className="mt-1 text-sm">
+                        {plateQuery || filterOfficer || filterStatus !== "all"
+                          ? "Try adjusting your filters"
+                          : showDeleted
+                            ? "Tickets you delete will be listed here"
+                            : "Issue a ticket to get started"}
+                      </p>
                     </td>
                   </tr>
                 )}
@@ -269,6 +417,61 @@ export default function TicketsDashboardPage() {
             </table>
           </div>
         </div>
+
+        {confirmDelete && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-ticket-title"
+              className="w-full max-w-md rounded-xl bg-white p-6 shadow-2xl dark:bg-gray-800"
+            >
+              <h2 id="delete-ticket-title" className="text-xl font-bold text-gray-900 dark:text-white">
+                Delete {confirmDelete.code}?
+              </h2>
+              <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+                This ${(confirmDelete.amountCents / 100).toFixed(2)} ticket for{" "}
+                <span className="font-mono font-bold">{confirmDelete.plate}</span> will no longer be
+                payable or count toward tow flags. You can restore it from &ldquo;Show deleted
+                tickets&rdquo;.
+              </p>
+              <label
+                htmlFor="delete-reason"
+                className="mt-4 block text-sm font-medium text-gray-700 dark:text-gray-300"
+              >
+                Reason (optional, for records)
+              </label>
+              <textarea
+                id="delete-reason"
+                rows={2}
+                maxLength={500}
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder="e.g. Duplicate of TKT-041"
+                className="mt-1 w-full rounded-lg border border-silver-300 px-3 py-2 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500 dark:border-silver-600 dark:bg-gray-700 dark:text-white"
+              />
+              {deleteError && (
+                <p className="mt-3 text-sm font-medium text-red-700 dark:text-red-400">{deleteError}</p>
+              )}
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  onClick={() => setConfirmDelete(null)}
+                  disabled={busyId === confirmDelete.id}
+                  className="rounded-lg border border-silver-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-silver-50 dark:border-silver-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => deleteTicket(confirmDelete)}
+                  disabled={busyId === confirmDelete.id}
+                  className="rounded-lg bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700 disabled:bg-silver-400"
+                >
+                  {busyId === confirmDelete.id ? "Deleting..." : "Delete Ticket"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );

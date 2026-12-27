@@ -1,4 +1,5 @@
 import Twilio from "twilio";
+import { formatClinicTime } from "./time";
 
 // Initialize Twilio client
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -43,9 +44,10 @@ export async function sendSMS(to: string, body: string): Promise<SMSResult> {
 
     console.log(`SMS sent to ${to}: ${message.sid}`);
     return { success: true, messageId: message.sid };
-  } catch (error: any) {
-    console.error("Failed to send SMS:", error.message);
-    return { success: false, error: error.message };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("Failed to send SMS:", message);
+    return { success: false, error: message };
   }
 }
 
@@ -59,12 +61,7 @@ export async function sendExpirationWarning(
   extendUrl: string
 ): Promise<SMSResult> {
   const expiresIn = Math.round((expiresAt.getTime() - Date.now()) / 60000);
-  const timeStr = expiresAt.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-    timeZone: "America/Los_Angeles",
-  });
+  const timeStr = formatClinicTime(expiresAt);
 
   const message = `Nevada PT Parking: Your spot ${spotLabel} expires in ~${expiresIn} min (at ${timeStr}).
 
@@ -84,12 +81,7 @@ export async function sendParkingConfirmation(
   expiresAt: Date,
   statusUrl: string
 ): Promise<SMSResult> {
-  const timeStr = expiresAt.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-    timeZone: "America/Los_Angeles",
-  });
+  const timeStr = formatClinicTime(expiresAt);
 
   const message = `Nevada PT Parking: Spot ${spotLabel} confirmed until ${timeStr}.
 
@@ -124,11 +116,7 @@ export async function sendExtensionConfirmation(
   newExpiresAt: Date,
   statusUrl: string
 ): Promise<SMSResult> {
-  const timeStr = newExpiresAt.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
+  const timeStr = formatClinicTime(newExpiresAt);
 
   const message = `Nevada PT Parking: Spot ${spotLabel} extended until ${timeStr}.
 

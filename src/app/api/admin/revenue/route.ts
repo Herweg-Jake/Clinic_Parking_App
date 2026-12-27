@@ -1,56 +1,63 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/auth";
+import { authErrorResponse, requireAdmin } from "@/lib/auth";
+import { clinicMonthName, startOfClinicDay, startOfClinicMonth } from "@/lib/time";
 
 export const dynamic = "force-dynamic";
 
 type Bucket = { total: number; today: number; month: number; transactions: number };
 
-function summarize(records: { amountCents: number; paidAt: Date | null }[]): Bucket {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+async function parkingRevenue(since?: Date) {
+  const { _sum, _count } = await prisma.payment.aggregate({
+    where: { status: "paid", ...(since ? { paidAt: { gte: since } } : {}) },
+    _sum: { amountCents: true },
+    _count: true,
+  });
+  return { cents: _sum.amountCents ?? 0, count: _count };
+}
 
-  let total = 0;
-  let todaySum = 0;
-  let monthSum = 0;
-  for (const r of records) {
-    total += r.amountCents;
-    if (r.paidAt) {
-      const d = new Date(r.paidAt);
-      if (d >= today) todaySum += r.amountCents;
-      if (d >= startOfMonth) monthSum += r.amountCents;
-    }
-  }
+// Deleted tickets aren't filtered out: only unpaid tickets can be deleted, so a
+// deleted ticket with a payment was paid afterwards, and that money was received.
+async function ticketRevenue(since?: Date) {
+  const { _sum, _count } = await prisma.ticket.aggregate({
+    where: { paidAt: since ? { gte: since } : { not: null } },
+    _sum: { amountCents: true },
+    _count: true,
+  });
+  return { cents: _sum.amountCents ?? 0, count: _count };
+}
+
+async function summarize(
+  revenue: (since?: Date) => Promise<{ cents: number; count: number }>,
+  now: Date
+): Promise<Bucket> {
+  const [total, today, month] = await Promise.all([
+    revenue(),
+    revenue(startOfClinicDay(now)),
+    revenue(startOfClinicMonth(now)),
+  ]);
   return {
-    total: total / 100,
-    today: todaySum / 100,
-    month: monthSum / 100,
-    transactions: records.length,
+    total: total.cents / 100,
+    today: today.cents / 100,
+    month: month.cents / 100,
+    transactions: total.count,
   };
 }
 
 /**
  * GET /api/admin/revenue
- * Returns parking, ticket, and combined revenue stats.
+ * Returns parking, ticket, and combined revenue. "Today" and "month" are the
+ * calendar day and calendar month in clinic time.
  */
 export async function GET() {
   try {
     await requireAdmin();
 
-    const [paidPayments, paidTickets] = await Promise.all([
-      prisma.payment.findMany({
-        where: { status: "paid" },
-        select: { amountCents: true, paidAt: true },
-      }),
-      prisma.ticket.findMany({
-        where: { paidAt: { not: null } },
-        select: { amountCents: true, paidAt: true },
-      }),
+    const now = new Date();
+    const [parking, tickets] = await Promise.all([
+      summarize(parkingRevenue, now),
+      summarize(ticketRevenue, now),
     ]);
-
-    const parking = summarize(paidPayments);
-    const tickets = summarize(paidTickets);
     const combined: Bucket = {
       total: parking.total + tickets.total,
       today: parking.today + tickets.today,
@@ -58,10 +65,11 @@ export async function GET() {
       transactions: parking.transactions + tickets.transactions,
     };
 
-    return NextResponse.json({ parking, tickets, combined });
-  } catch (e: any) {
-    const msg = e?.message || "Unauthorized";
-    const code = msg === "forbidden" || msg === "unauthorized" ? 401 : 500;
-    return NextResponse.json({ error: msg }, { status: code });
+    return NextResponse.json({ parking, tickets, combined, monthName: clinicMonthName(now) });
+  } catch (err) {
+    const authError = authErrorResponse(err);
+    if (authError) return authError;
+    console.error("Revenue error:", err);
+    return NextResponse.json({ error: "Failed to load revenue" }, { status: 500 });
   }
 }

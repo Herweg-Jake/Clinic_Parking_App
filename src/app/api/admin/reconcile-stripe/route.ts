@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import Stripe from "stripe";
 import { requireAdmin } from "@/lib/auth";
+import { getStripe } from "@/lib/stripe";
 import { reconcileRecentCheckouts } from "@/lib/stripe-sync";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +27,7 @@ export async function POST(req: Request) {
     const days = Math.min(Math.max(Number(body?.days) || 7, 1), 30);
     const limit = Math.min(Math.max(Number(body?.limit) || 100, 1), 100);
 
-    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+    const stripe = getStripe();
     const sinceUnix = Math.floor(Date.now() / 1000) - days * 24 * 60 * 60;
 
     const result = await reconcileRecentCheckouts(stripe, { sinceUnix, limit });

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/auth";
+import { getStripe } from "@/lib/stripe";
 import { SessionStatus } from "@prisma/client";
 
 /**
@@ -56,7 +56,7 @@ export async function POST(
       );
     }
 
-    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+    const stripe = getStripe();
 
     // Look up the underlying payment intent on the checkout session.
     const checkout = await stripe.checkout.sessions.retrieve(
