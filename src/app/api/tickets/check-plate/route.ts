@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/auth";
+import { authErrorResponse, requireAdmin } from "@/lib/auth";
+import { NOT_DELETED } from "@/lib/tickets";
 import { normalizePlate } from "@/lib/plates";
 
 export const dynamic = "force-dynamic";
@@ -25,8 +26,8 @@ export async function GET(req: Request) {
     const plate = normalizePlate(raw);
 
     const [priorTicketCount, priorUnpaidCount] = await Promise.all([
-      prisma.ticket.count({ where: { plate } }),
-      prisma.ticket.count({ where: { plate, paidAt: null } }),
+      prisma.ticket.count({ where: { ...NOT_DELETED, plate } }),
+      prisma.ticket.count({ where: { ...NOT_DELETED, plate, paidAt: null } }),
     ]);
 
     return NextResponse.json({
@@ -36,10 +37,9 @@ export async function GET(req: Request) {
       // Flag: already has at least one unpaid ticket → tow instead of ticketing.
       shouldTow: priorUnpaidCount > 0,
     });
-  } catch (err: any) {
-    if (err.message === "unauthorized" || err.message === "forbidden") {
-      return NextResponse.json({ error: err.message }, { status: 401 });
-    }
+  } catch (err) {
+    const authError = authErrorResponse(err);
+    if (authError) return authError;
     console.error("Check plate error:", err);
     return NextResponse.json({ error: "Failed to check plate" }, { status: 500 });
   }

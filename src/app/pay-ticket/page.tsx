@@ -21,11 +21,12 @@ type TicketData = {
 function PayTicketContent() {
   const searchParams = useSearchParams();
   const code = searchParams.get("code");
-  const { isDark, textPrimary, textSecondary, cardBg, primaryBtn, secondaryBtn } = useThemedClasses();
+  const { isDark, textPrimary, textSecondary, cardBg, primaryBtn } = useThemedClasses();
 
   const [ticket, setTicket] = useState<TicketData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [voided, setVoided] = useState(false);
   const [paying, setPaying] = useState(false);
 
   useEffect(() => {
@@ -39,6 +40,7 @@ function PayTicketContent() {
         const res = await fetch(`/api/tickets/${encodeURIComponent(code!)}`);
         if (!res.ok) {
           const data = await res.json();
+          setVoided(Boolean(data.voided));
           setError(data.error || "Ticket not found");
           return;
         }
@@ -97,12 +99,21 @@ function PayTicketContent() {
       <ThemedPage>
         <main className="container mx-auto max-w-2xl px-4 py-16">
           <div className={`rounded-2xl p-8 shadow-2xl ${cardBg} text-center`}>
-            <svg className="mx-auto mb-4 h-16 w-16 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
+            <svg className={`mx-auto mb-4 h-16 w-16 ${voided ? "text-green-600" : "text-red-500"}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2}
+                d={voided
+                  ? "M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
+                  : "M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"}
+              />
             </svg>
             <h1 className={`text-2xl font-bold ${textPrimary}`}>{error}</h1>
             <p className={`mt-2 ${textSecondary}`}>
-              Please check the ticket code and try again.
+              {voided
+                ? "No payment is due. You don't need to do anything."
+                : "Please check the ticket code and try again."}
             </p>
             <Link href="/" className={`mt-6 inline-block rounded-lg px-6 py-3 font-semibold ${primaryBtn}`}>
               Return to Home

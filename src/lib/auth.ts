@@ -19,11 +19,9 @@ export async function requireAdmin() {
   return { user: u };
 }
 
-// Helper to check auth and redirect if needed (for client-side pages)
-export async function checkAdminOrRedirect() {
-  try {
-    return await requireAdmin();
-  } catch (error: any) {
-    return null;
-  }
+/** The 401 response for an error thrown by requireAdmin, or null for any other error. */
+export function authErrorResponse(err: unknown): NextResponse | null {
+  const msg = err instanceof Error ? err.message : "";
+  if (msg !== "unauthorized" && msg !== "forbidden") return null;
+  return NextResponse.json({ error: msg }, { status: 401 });
 }

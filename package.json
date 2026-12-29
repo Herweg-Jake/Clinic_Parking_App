@@ -16,6 +16,7 @@
     "db:update-pricing": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/update-pricing.ts",
     "admin:add": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/add-admin.ts",
     "postinstall": "prisma generate",
+    "test": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' src/lib/time.test.ts",
     "test:integrations": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/integration-services.ts"
   },
   "prisma": {

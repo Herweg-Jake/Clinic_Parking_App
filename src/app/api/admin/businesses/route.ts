@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin } from "@/lib/auth";
+import { startOfClinicMonth } from "@/lib/time";
 
 function normalizeCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -18,13 +19,9 @@ export async function GET() {
     });
 
     // Validations this month per business (for monthly fee tracking)
-    const monthStart = new Date();
-    monthStart.setDate(1);
-    monthStart.setHours(0, 0, 0, 0);
-
     const monthly = await prisma.validation.groupBy({
       by: ["businessId"],
-      where: { createdAt: { gte: monthStart } },
+      where: { createdAt: { gte: startOfClinicMonth() } },
       _count: { _all: true },
     });
     const monthlyMap = new Map(monthly.map((m) => [m.businessId, m._count._all]));

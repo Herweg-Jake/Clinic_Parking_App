@@ -90,9 +90,15 @@ export default function OfficersPage() {
 
   async function remove(o: Officer) {
     if (!confirm(`Delete officer ${o.name} (Badge #${o.badgeNumber})? This cannot be undone.`)) return;
+    setError(null);
     try {
       const res = await fetch(`/api/admin/officers/${o.id}`, { method: "DELETE" });
-      if (res.ok) await load();
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "Failed to delete officer");
+        return;
+      }
+      await load();
     } catch {
       setError("Failed to delete officer");
     }

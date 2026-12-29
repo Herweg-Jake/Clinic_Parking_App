@@ -18,6 +18,7 @@ type Ticket = {
   reason: string | null;
   issuedAt: string;
   paidAt: string | null;
+  deletedAt: string | null;
 };
 
 const REASON_LABELS: Record<string, string> = {
@@ -36,21 +37,19 @@ export default function PrintTicketPage() {
   useEffect(() => {
     async function load() {
       try {
-        // First fetch ticket by ID via the list endpoint with a filter,
-        // or we can use a direct fetch. We'll fetch from the list and find by ID.
-        const res = await fetch("/api/tickets/list", { cache: "no-store" });
-        if (!res.ok) {
-          if (res.status === 401) {
-            router.push("/login");
-            return;
-          }
-          setError("Failed to load ticket");
+        const res = await fetch(`/api/admin/tickets/${params.id}`, { cache: "no-store" });
+        if (res.status === 401) {
+          router.push("/login");
           return;
         }
         const data = await res.json();
-        const found = data.tickets.find((t: Ticket) => t.id === params.id);
-        if (!found) {
-          setError("Ticket not found");
+        if (!res.ok) {
+          setError(data.error || "Failed to load ticket");
+          return;
+        }
+        const found: Ticket = data.ticket;
+        if (found.deletedAt) {
+          setError(`${found.code} has been deleted. Restore it to print it.`);
           return;
         }
         setTicket(found);

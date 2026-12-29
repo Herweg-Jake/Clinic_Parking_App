@@ -1,11 +1,9 @@
 import { NextResponse } from "next/server";
-import Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
-import { validateExtensionToken, markTokenUsed } from "@/lib/tokens";
+import { validateExtensionToken } from "@/lib/tokens";
 import { getParkingConfig } from "@/lib/config";
 import { SessionStatus } from "@prisma/client";
-
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
+import { getStripe } from "@/lib/stripe";
 
 export async function POST(req: Request) {
   try {
@@ -78,7 +76,7 @@ export async function POST(req: Request) {
     const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
 
     // Create Stripe checkout for extension
-    const checkout = await stripe.checkout.sessions.create({
+    const checkout = await getStripe().checkout.sessions.create({
       mode: "payment",
       success_url: `${baseUrl}/success?extended=true`,
       cancel_url: `${baseUrl}/extend/${token}`,
@@ -121,10 +119,11 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({ redirectUrl: checkout.url });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Session extend error:", error);
+    const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json(
-      { error: "Failed to process extension", message: error.message },
+      { error: "Failed to process extension", message },
       { status: 500 }
     );
   }

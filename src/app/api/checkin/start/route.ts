@@ -1,13 +1,12 @@
 import { NextResponse } from "next/server";
-import Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
 import { normalizePlate } from "@/lib/plates";
 import { getParkingConfig } from "@/lib/config";
 import { checkinSchema, formatPhoneE164 } from "@/lib/schemas";
 import { SessionStatus } from "@prisma/client";
 import { triggerNotificationCheck } from "@/lib/notifications";
-
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || ""); // use account default API version
+import { getStripe } from "@/lib/stripe";
+import { closeActiveSessions } from "@/lib/sessions";
 
 // PT patients who check in with the free code are approved for this long.
 // After it expires, an admin can extend the session from the admin dashboard.
@@ -51,26 +50,6 @@ export async function POST(req: Request) {
       create: { licensePlate: normalized, ownerEmail: email || null, ownerPhone: phone || null },
     });
 
-    // 3) Close prior active sessions for this VEHICLE
-    const closeVehicleSessions = prisma.session.updateMany({
-      where: {
-        vehicleId: vehicle.id,
-        status: { in: [SessionStatus.approved_pt, SessionStatus.paid] },
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      },
-      data: { status: SessionStatus.void, notes: "superseded by new check-in" },
-    });
-
-    // 4) Close prior active sessions for this SPOT (spot override - new user takes over)
-    const closeSpotSessions = prisma.session.updateMany({
-      where: {
-        spotId: spot.id,
-        status: { in: [SessionStatus.approved_pt, SessionStatus.paid] },
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-      },
-      data: { status: SessionStatus.void, notes: "spot taken by new user" },
-    });
-
     if (parkingType === "nevada_pt") {
       // Nevada PT path: verify code
       const correctCode = await prisma.config.findUnique({ where: { key: "nevada_pt_code" } });
@@ -87,11 +66,12 @@ export async function POST(req: Request) {
       // the session from the admin dashboard.
       const ptExpiresAt = new Date(Date.now() + PT_CODE_APPROVAL_MINUTES * 60 * 1000);
 
-      // Close prior sessions and create new session with a 1-hour expiry
-      const [, , newSession] = await Promise.all([
-        closeVehicleSessions,
-        closeSpotSessions,
-        prisma.session.create({
+      // Close prior sessions for this vehicle and spot first, then create the new
+      // one. In parallel, the close could void the session just created.
+      const newSession = await prisma.$transaction(async (tx) => {
+        await closeActiveSessions(tx, { vehicleId: vehicle.id }, "superseded by new check-in");
+        await closeActiveSessions(tx, { spotId: spot.id }, "spot taken by new user");
+        return tx.session.create({
           data: {
             vehicleId: vehicle.id,
             spotId: spot.id,
@@ -100,8 +80,8 @@ export async function POST(req: Request) {
             expiresAt: ptExpiresAt, // Approved for 1 hour; admin can extend
             phoneNumber: null, // PT patients don't get SMS notifications
           },
-        }),
-      ]);
+        });
+      });
 
       console.log("[PT Check-in] Session created:", {
         sessionId: newSession.id,
@@ -118,7 +98,7 @@ export async function POST(req: Request) {
       });
     }
 
-    // 5) Visitor path → Stripe Checkout
+    // 3) Visitor path → Stripe Checkout
     const visitorHours = hours || 1; // Default to 1 hour if not specified
     const totalCents = currentRateCents * visitorHours; // Uses weekend pricing when applicable
     const totalMinutes = 60 * visitorHours; // 60 minutes per hour
@@ -128,36 +108,33 @@ export async function POST(req: Request) {
 
     const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
 
-    // Parallelize Stripe checkout creation and closing prior sessions
-    const [checkout] = await Promise.all([
-      stripe.checkout.sessions.create({
-        mode: "payment",
-        success_url: `${baseUrl}/success`,
-        cancel_url: `${baseUrl}/checkin?spot=${encodeURIComponent(spotLabel)}`,
-        line_items: [
-          {
-            price_data: {
-              currency: "usd",
-              product_data: {
-                name: `Parking - Spot ${spotLabel} (${visitorHours} ${visitorHours === 1 ? 'hour' : 'hours'})${isWeekend ? ' - Weekend Rate' : ''}`,
-              },
-              unit_amount: totalCents,
+    // Whoever is in this spot now keeps their session until the payment goes
+    // through; the Stripe webhook closes it then.
+    const checkout = await getStripe().checkout.sessions.create({
+      mode: "payment",
+      success_url: `${baseUrl}/success`,
+      cancel_url: `${baseUrl}/checkin?spot=${encodeURIComponent(spotLabel)}`,
+      line_items: [
+        {
+          price_data: {
+            currency: "usd",
+            product_data: {
+              name: `Parking - Spot ${spotLabel} (${visitorHours} ${visitorHours === 1 ? 'hour' : 'hours'})${isWeekend ? ' - Weekend Rate' : ''}`,
             },
-            quantity: 1,
+            unit_amount: totalCents,
           },
-        ],
-        metadata: {
-          plate: normalized,
-          spotLabel,
-          hours: String(visitorHours),
-          durationMinutes: String(totalMinutes),
-          phone: formattedPhone || "", // Pass phone for session creation in webhook
-          email: email || "",
+          quantity: 1,
         },
-      }),
-      closeVehicleSessions,
-      closeSpotSessions,
-    ]);
+      ],
+      metadata: {
+        plate: normalized,
+        spotLabel,
+        hours: String(visitorHours),
+        durationMinutes: String(totalMinutes),
+        phone: formattedPhone || "", // Pass phone for session creation in webhook
+        email: email || "",
+      },
+    });
 
     // Track payment initiation - MUST await to ensure record exists before webhook
     try {
@@ -175,12 +152,13 @@ export async function POST(req: Request) {
 
     // Return redirect URL
     return NextResponse.json({ redirectUrl: checkout.url });
-  } catch (err: any) {
+  } catch (err) {
     console.error("Checkin error:", err);
+    const error = err instanceof Error ? err : new Error(String(err));
     return NextResponse.json({
       error: "Server error",
-      message: err.message,
-      details: process.env.NODE_ENV === "development" ? err.stack : undefined
+      message: error.message,
+      details: process.env.NODE_ENV === "development" ? error.stack : undefined
     }, { status: 500 });
   }
 }

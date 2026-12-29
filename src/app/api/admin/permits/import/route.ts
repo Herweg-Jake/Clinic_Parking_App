@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { normalizePlate } from "@/lib/plates";
 import { parse } from "csv-parse/sync";
-import { requireAdmin } from "@/lib/auth";
+import { authErrorResponse, requireAdmin } from "@/lib/auth";
+import type { PermitKind } from "@prisma/client";
 
 /**
  * POST /api/admin/permits/import
@@ -53,7 +54,7 @@ export async function POST(req: Request) {
     const allowedKinds = new Set(["appointment", "staff", "long_term"]);
     const results: Array<{ row: number; status: "ok" | "skip" | "error"; message: string }> = [];
 
-    let okCount = 0, skipCount = 0, errorCount = 0;
+    let okCount = 0, errorCount = 0;
 
     for (let i = 0; i < records.length; i++) {
       const rowNum = i + 1;
@@ -107,7 +108,7 @@ export async function POST(req: Request) {
         await prisma.permit.create({
           data: {
             vehicleId: vehicle.id,
-            kind: kind as any, // "appointment" | "staff" | "long_term"
+            kind: kind as PermitKind, // "appointment" | "staff" | "long_term"
             validFrom,
             validTo,
             meta: email || phone ? { email, phone } : undefined,
@@ -116,22 +117,19 @@ export async function POST(req: Request) {
 
         results.push({ row: rowNum, status: "ok", message: `Upserted ${licensePlate}` });
         okCount++;
-      } catch (e: any) {
-        results.push({ row: rowNum, status: "error", message: e?.message || "DB error" });
+      } catch (e) {
+        results.push({ row: rowNum, status: "error", message: e instanceof Error ? e.message : "DB error" });
         errorCount++;
       }
     }
 
     return NextResponse.json({
-      summary: { ok: okCount, skipped: skipCount, errors: errorCount, total: records.length },
+      summary: { ok: okCount, skipped: 0, errors: errorCount, total: records.length },
       results,
     });
-  } catch (err: any) {
-    const msg = err?.message || "Server error";
-    // Handle auth errors specifically
-    if (msg === "forbidden" || msg === "unauthorized") {
-      return NextResponse.json({ error: msg }, { status: 401 });
-    }
+  } catch (err) {
+    const authError = authErrorResponse(err);
+    if (authError) return authError;
     console.error(err);
     return NextResponse.json({ error: "Server error" }, { status: 500 });
   }

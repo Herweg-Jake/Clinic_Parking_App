@@ -35,6 +35,18 @@ export async function DELETE(
   try {
     await requireAdmin();
     const { id } = await params;
+
+    // Includes deleted tickets, which still record who issued them.
+    const ticketCount = await prisma.ticket.count({ where: { officerId: id } });
+    if (ticketCount > 0) {
+      return NextResponse.json(
+        {
+          error: `This officer has issued ${ticketCount} ticket${ticketCount === 1 ? "" : "s"}, so they can't be deleted. Deactivate them instead.`,
+        },
+        { status: 409 }
+      );
+    }
+
     await prisma.officer.delete({ where: { id } });
     return NextResponse.json({ ok: true });
   } catch (err) {

@@ -17,7 +17,7 @@ export async function middleware(req: NextRequest) {
           return req.cookies.getAll();
         },
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value, options }) =>
+          cookiesToSet.forEach(({ name, value }) =>
             req.cookies.set(name, value)
           );
           response = NextResponse.next({
@@ -43,6 +43,10 @@ export async function middleware(req: NextRequest) {
     url.pathname.startsWith("/admin") || url.pathname.startsWith("/api/admin");
 
   if (needsAuth && !session) {
+    // API callers check for a 401; a redirect would hand them the login page's HTML.
+    if (url.pathname.startsWith("/api/")) {
+      return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    }
     const redirectUrl = new URL("/login", req.url);
     redirectUrl.searchParams.set("next", url.pathname + url.search);
     return NextResponse.redirect(redirectUrl);
